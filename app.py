@@ -1,9 +1,9 @@
 import csv
+import html
 import io
 import os
 import re
 import time
-import hashlib
 import unicodedata
 
 from datetime import datetime
@@ -113,7 +113,13 @@ PAISES = {
 
 def normalizar_texto(texto):
 
-    texto = str(texto or "").strip()
+    texto = html.unescape(str(texto or ""))
+
+    texto = texto.replace("\ufeff", "")
+    texto = texto.replace("\u200b", "")
+    texto = texto.replace("\xa0", " ")
+
+    texto = texto.strip()
 
     texto = unicodedata.normalize("NFD", texto)
 
@@ -124,12 +130,16 @@ def normalizar_texto(texto):
     )
 
     texto = texto.casefold()
+
+    texto = re.sub(r"[\t\r\n]+", " ", texto)
     texto = re.sub(r"\s+", " ", texto)
 
     return texto.strip()
 
 
 ALIAS_COLUMNAS = {
+
+    # Datos personales
     "nombre completo": "Nombre completo",
     "nombre": "Nombre completo",
     "cliente": "Cliente",
@@ -137,36 +147,61 @@ ALIAS_COLUMNAS = {
     "correo electronico": "Correo electrónico",
     "correo": "Correo electrónico",
     "email": "Correo electrónico",
+    "e mail": "Correo electrónico",
 
     "dni": "DNI",
     "dpi": "DNI",
     "dui": "DNI",
 
     "telefono": "Teléfono",
-    "teléfono": "Teléfono",
+    "numero de telefono": "Teléfono",
+    "tel": "Teléfono",
 
+    # Guía
     "no de guia": "No. de Guía",
     "no. de guia": "No. de Guía",
+    "no guia": "No. de Guía",
     "numero de guia": "No. de Guía",
+    "n de guia": "No. de Guía",
     "guia": "No. de Guía",
 
+    # Reclamo
     "motivo del reclamo": "Motivo del reclamo",
-    "descripcion del paquete": "Descripción del paquete",
-    "monto declarado": "Monto declarado",
+    "motivo": "Motivo del reclamo",
 
+    "descripcion del paquete": "Descripción del paquete",
+    "descripcion": "Descripción del paquete",
+
+    "monto declarado": "Monto declarado",
+    "monto": "Monto declarado",
+
+    # Cuenta bancaria
     "nombre de cuenta bancaria": "Nombre de cuenta bancaria",
+    "titular de cuenta": "Nombre de cuenta bancaria",
+
     "numero de cuenta bancaria": "Número de cuenta bancaria",
+    "numero de cuenta": "Número de cuenta bancaria",
+
     "tipo de cuenta": "Tipo de cuenta",
     "banco": "Banco",
 
+    # Fechas
     "fecha envio (ano)": "Fecha envío (Año)",
+    "fecha de envio (ano)": "Fecha envío (Año)",
+    "ano": "Fecha envío (Año)",
+
     "fecha envio (mes)": "Fecha envío (Mes)",
+    "fecha de envio (mes)": "Fecha envío (Mes)",
+    "mes": "Fecha envío (Mes)",
+
     "fecha envio (dia)": "Fecha envío (Día)",
+    "fecha de envio (dia)": "Fecha envío (Día)",
+    "dia": "Fecha envío (Día)",
 
     "fecha de envio": "Fecha de envio",
     "fecha envio": "Fecha envío",
 
-    # Columnas del reporte
+    # Reportes
     "fila excel": "Fila Excel",
     "cuenta": "Cuenta",
     "estado": "Estado",
@@ -303,28 +338,58 @@ def limpiar_monto(valor):
 
     valor = str(valor or "").strip()
 
-    return re.sub(r"\.0+$", "", valor)
+    valor = valor.replace(",", ".")
+
+    valor = re.sub(r"\.0+$", "", valor)
+
+    return valor
 
 
 # ============================================================
 # 5. VALIDACIÓN DE FECHAS
 # ============================================================
 
+def convertir_entero_fecha(valor):
+
+    valor = str(valor or "").strip()
+
+    if not valor:
+        raise ValueError("Fecha vacía")
+
+    numero_fecha = Decimal(valor.replace(",", "."))
+
+    if numero_fecha != numero_fecha.to_integral_value():
+        raise ValueError("La fecha contiene valores decimales")
+
+    return int(numero_fecha)
+
+
 def obtener_fecha(fila):
 
     try:
 
-        anio = int(float(fila.get("Fecha envío (Año)", "")))
-        mes = int(float(fila.get("Fecha envío (Mes)", "")))
-        dia = int(float(fila.get("Fecha envío (Día)", "")))
+        anio = convertir_entero_fecha(
+            fila.get("Fecha envío (Año)", "")
+        )
+
+        mes = convertir_entero_fecha(
+            fila.get("Fecha envío (Mes)", "")
+        )
+
+        dia = convertir_entero_fecha(
+            fila.get("Fecha envío (Día)", "")
+        )
 
         fecha = datetime(anio, mes, dia)
 
         return fecha, ""
 
-    except (ValueError, TypeError, OverflowError):
+    except (ValueError, TypeError, OverflowError, InvalidOperation):
 
-        return None, "Fecha de envío vacía o inválida"
+        return None, (
+            "Fecha de envío vacía o inválida. "
+            "Revisa Año, Mes y Día."
+        )
 
 
 def obtener_fecha_salvador(fila):
@@ -370,15 +435,6 @@ def preparar(pais, fila):
 
     errores = []
 
-    for campo in (
-        "Nombre completo",
-        "No. de Guía",
-        "DNI"
-    ):
-
-        if not str(fila.get(campo, "") or "").strip():
-            errores.append(f"Falta {campo}")
-
     valores = {
         columna: str(
             fila.get(columna, "") or ""
@@ -386,6 +442,35 @@ def preparar(pais, fila):
         for columna in COLUMNAS
     }
 
+    # Campos indispensables
+    obligatorios = [
+        "Nombre completo",
+        "No. de Guía",
+        "DNI"
+    ]
+
+    for campo in obligatorios:
+
+        if not valores[campo]:
+
+            errores.append(
+                f"Falta {campo}"
+            )
+
+    # Validar correo únicamente cuando se proporciona
+    correo = valores["Correo electrónico"]
+
+    if correo:
+
+        patron_correo = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
+
+        if not re.fullmatch(patron_correo, correo):
+
+            errores.append(
+                "Correo electrónico: formato inválido"
+            )
+
+    # Limpiar números
     for campo in NUMERICAS:
 
         valores[campo] = numero(
@@ -394,15 +479,18 @@ def preparar(pais, fila):
             errores
         )
 
+    # Limpiar monto
     valores["Monto declarado"] = limpiar_monto(
         valores["Monto declarado"]
     )
 
+    # Normalizar banco
     valores["Banco"] = banco(
         pais,
         valores["Banco"]
     )
 
+    # Construir datos para Google Forms
     ids = PAISES[pais]["ids"]
 
     datos = {
@@ -410,6 +498,7 @@ def preparar(pais, fila):
         for identificador, columna in zip(ids, COLUMNAS)
     }
 
+    # Fecha según país
     if pais == "El Salvador":
 
         fecha_texto, error_fecha = obtener_fecha_salvador(fila)
@@ -454,9 +543,11 @@ def leer_csv(contenido):
     except UnicodeDecodeError:
 
         try:
+
             texto = contenido.decode("cp1252")
 
         except UnicodeDecodeError:
+
             raise ValueError(
                 "No se pudo leer la codificación del archivo."
             )
@@ -464,10 +555,11 @@ def leer_csv(contenido):
     if not texto.strip():
         return [], []
 
+    # Detectar separador
     try:
 
         dialecto = csv.Sniffer().sniff(
-            texto[:4096],
+            texto[:8192],
             delimiters=",;\t"
         )
 
@@ -495,11 +587,16 @@ def leer_csv(contenido):
 
     for encabezado in lector.fieldnames:
 
+        if encabezado is None:
+            continue
+
         canonica = identificar_columna(encabezado)
 
         if canonica:
 
-            columnas.append(canonica)
+            if canonica not in columnas:
+                columnas.append(canonica)
+
             mapa[normalizar_texto(encabezado)] = canonica
 
     filas = []
@@ -522,7 +619,7 @@ def leer_csv(contenido):
 
             fila[canonica] = str(valor or "").strip()
 
-        if any(fila.values()):
+        if any(str(valor).strip() for valor in fila.values()):
             filas.append(fila)
 
     return columnas, filas
@@ -557,28 +654,34 @@ def ya_enviadas(pais):
 
     resultado = set()
 
-    with open(
-        HISTORIAL,
-        mode="r",
-        encoding="utf-8-sig",
-        newline=""
-    ) as archivo:
+    try:
 
-        lector = csv.reader(archivo)
+        with open(
+            HISTORIAL,
+            mode="r",
+            encoding="utf-8-sig",
+            newline=""
+        ) as archivo:
 
-        for fila in lector:
+            lector = csv.reader(archivo)
 
-            if len(fila) < 4:
-                continue
+            for fila in lector:
 
-            fecha, pais_registrado, guia, estado = fila[:4]
+                if len(fila) < 4:
+                    continue
 
-            if (
-                pais_registrado == pais
-                and estado in ("Enviado", "Por verificar")
-            ):
+                fecha, pais_registrado, guia, estado = fila[:4]
 
-                resultado.add(guia)
+                if (
+                    pais_registrado == pais
+                    and estado in ("Enviado", "Por verificar")
+                ):
+
+                    resultado.add(guia.strip())
+
+    except (OSError, csv.Error):
+
+        return set()
 
     return resultado
 
@@ -656,7 +759,7 @@ def enviar(sesion, pais, datos):
 
         return (
             "Por verificar",
-            "Google tardó demasiado. Compruebe el formulario antes de repetir."
+            "Google tardó demasiado. Comprueba el formulario antes de repetir."
         )
 
     except requests.RequestException as error:
@@ -739,7 +842,7 @@ st.divider()
 
 
 # ============================================================
-# 13. PLANTILLA
+# 13. DESCARGAR PLANTILLA
 # ============================================================
 
 st.subheader("1. Plantilla de reclamos")
@@ -752,9 +855,8 @@ st.download_button(
 )
 
 st.info(
-    "La plantilla completa se utiliza para crear y enviar reclamos. "
-    "Los reportes de seis columnas se pueden cargar para consultar "
-    "resultados y dar seguimiento."
+    "Utiliza esta plantilla para enviar reclamos nuevos. "
+    "Los reportes de seis columnas solo sirven para seguimiento."
 )
 
 st.divider()
@@ -810,6 +912,7 @@ except (UnicodeDecodeError, ValueError) as error:
 if not columnas:
 
     st.error("No se reconocieron encabezados válidos.")
+
     st.stop()
 
 
@@ -818,11 +921,31 @@ if not filas:
     st.error(
         "El archivo contiene encabezados, pero no tiene registros."
     )
+
     st.stop()
 
 
 # ============================================================
-# 16. MODO REPORTE: SEIS COLUMNAS
+# 16. MOSTRAR COLUMNAS RECONOCIDAS
+# ============================================================
+
+with st.expander("Ver columnas reconocidas por el sistema"):
+
+    st.write(columnas)
+
+    st.write(
+        "Cantidad de columnas reconocidas:",
+        len(columnas)
+    )
+
+    st.write(
+        "Cantidad de registros encontrados:",
+        len(filas)
+    )
+
+
+# ============================================================
+# 17. MODO REPORTE
 # ============================================================
 
 if es_reporte(columnas):
@@ -881,23 +1004,20 @@ if es_reporte(columnas):
 
     salida = io.StringIO()
 
-    escritor = csv.DictWriter(
-        salida,
-        fieldnames=COLUMNAS_REPORTE
-    )
+    escritor = csv.writer(salida)
 
-    escritor.writeheader()
+    escritor.writerow(COLUMNAS_REPORTE)
 
     for fila in resultados:
 
-        escritor.writerow({
-            "Fila Excel": fila["Fila Excel"],
-            "Guía": fila["Guía"],
-            "Cliente": fila["Cliente"],
-            "Cuenta": fila["Cuenta"],
-            "Estado": fila["Estado"],
-            "Detalle": fila["Detalle"]
-        })
+        escritor.writerow([
+            fila["Fila Excel"],
+            fila["Guía"],
+            fila["Cliente"],
+            fila["Cuenta"],
+            fila["Estado"],
+            fila["Detalle"]
+        ])
 
     st.download_button(
         "📥 Descargar reporte nuevamente",
@@ -911,7 +1031,7 @@ if es_reporte(columnas):
 
 
 # ============================================================
-# 17. VALIDAR PLANTILLA COMPLETA
+# 18. VALIDAR ENCABEZADOS DE LA PLANTILLA
 # ============================================================
 
 columnas_requeridas = COLUMNAS.copy()
@@ -936,7 +1056,7 @@ else:
 
         st.error(
             "Falta la fecha de envío. Se necesitan las columnas "
-            "de año, mes y día, o la columna de fecha individual."
+            "de año, mes y día, o una columna de fecha individual."
         )
 
         st.stop()
@@ -963,31 +1083,26 @@ if faltan:
     st.stop()
 
 
-# ============================================================
-# 18. INFORMACIÓN DE COLUMNAS
-# ============================================================
-
 st.success(
     f"Se reconocieron {len(columnas)} columnas compatibles."
 )
 
-extras = [
-    columna
-    for columna in columnas
-    if columna not in COLUMNAS + FECHA
-    and columna not in ("Fecha de envio", "Fecha envío")
-]
 
-if extras:
+# ============================================================
+# 19. MOSTRAR VISTA PREVIA DE LOS DATOS
+# ============================================================
 
-    st.info(
-        "Las columnas adicionales se ignorarán al enviar: "
-        + ", ".join(extras)
+with st.expander("Vista previa de los datos importados"):
+
+    st.dataframe(
+        filas,
+        use_container_width=True,
+        hide_index=True
     )
 
 
 # ============================================================
-# 19. MODALIDAD
+# 20. MODALIDAD
 # ============================================================
 
 st.divider()
@@ -1022,7 +1137,7 @@ else:
 
 
 # ============================================================
-# 20. VALIDAR REGISTROS
+# 21. VALIDAR REGISTROS
 # ============================================================
 
 previas = ya_enviadas(pais)
@@ -1035,11 +1150,14 @@ for numero_fila, fila in enumerate(filas, start=2):
 
     datos, errores = preparar(pais, fila)
 
-    guia = fila.get("No. de Guía", "").strip()
+    guia = str(
+        fila.get("No. de Guía", "") or ""
+    ).strip()
 
     if not guia:
 
-        errores.append("Falta No. de Guía")
+        if "Falta No. de Guía" not in errores:
+            errores.append("Falta No. de Guía")
 
     elif guia in previas:
 
@@ -1078,7 +1196,7 @@ problemas = len(plan) - len(listos)
 
 
 # ============================================================
-# 21. VISTA PREVIA
+# 22. RESUMEN DE REGISTROS
 # ============================================================
 
 st.divider()
@@ -1098,18 +1216,45 @@ st.dataframe(
 )
 
 
+# ============================================================
+# 23. DETALLES DE LOS ERRORES
+# ============================================================
+
+if problemas:
+
+    with st.expander(
+        f"🔎 Ver detalle de los {problemas} registros con problemas",
+        expanded=True
+    ):
+
+        registros_error = [
+            registro[0]
+            for registro in plan
+            if registro[0]["Estado"] != "Listo"
+        ]
+
+        for registro in registros_error:
+
+            st.warning(
+                f"Fila {registro['Fila Excel']} | "
+                f"Guía: {registro['Guía'] or 'Sin guía'}"
+            )
+
+            st.write(registro["Detalle"])
+
+
 if not listos:
 
     st.error(
         "No existen registros válidos para procesar. "
-        "Revisa los detalles de la tabla."
+        "Revisa el detalle de cada fila."
     )
 
     st.stop()
 
 
 # ============================================================
-# 22. CONFIRMACIÓN
+# 24. CONFIRMACIÓN
 # ============================================================
 
 st.divider()
@@ -1129,6 +1274,10 @@ else:
         f"a Google Forms de {pais}."
     )
 
+
+# ============================================================
+# 25. EJECUTAR PROCESO
+# ============================================================
 
 if st.button(
     "▶️ Ejecutar simulación"
@@ -1243,7 +1392,7 @@ if st.button(
             resultados_completos.append(info.copy())
 
     st.session_state.huella = (
-        pais + modo + hashlib.md5(contenido).hexdigest()
+        pais + modo + __import__("hashlib").md5(contenido).hexdigest()
     )
 
     st.session_state.resultado = resultados_completos
@@ -1252,11 +1401,11 @@ if st.button(
 
 
 # ============================================================
-# 23. RESULTADOS Y DESCARGA
+# 26. RESULTADOS Y DESCARGA
 # ============================================================
 
 huella_actual = (
-    pais + modo + hashlib.md5(contenido).hexdigest()
+    pais + modo + __import__("hashlib").md5(contenido).hexdigest()
 )
 
 if st.session_state.get("huella") == huella_actual:
@@ -1300,23 +1449,20 @@ if st.session_state.get("huella") == huella_actual:
 
     salida = io.StringIO()
 
-    escritor = csv.DictWriter(
-        salida,
-        fieldnames=COLUMNAS_REPORTE
-    )
+    escritor = csv.writer(salida)
 
-    escritor.writeheader()
+    escritor.writerow(COLUMNAS_REPORTE)
 
     for registro in resultados:
 
-        escritor.writerow({
-            "Fila Excel": registro["Fila Excel"],
-            "Guía": registro["Guía"],
-            "Cliente": registro["Cliente"],
-            "Cuenta": registro["Cuenta"],
-            "Estado": registro["Estado"],
-            "Detalle": registro["Detalle"]
-        })
+        escritor.writerow([
+            registro["Fila Excel"],
+            registro["Guía"],
+            registro["Cliente"],
+            registro["Cuenta"],
+            registro["Estado"],
+            registro["Detalle"]
+        ])
 
     st.download_button(
         "📥 Descargar reporte de resultados",
