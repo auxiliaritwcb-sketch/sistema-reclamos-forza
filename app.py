@@ -4,6 +4,8 @@ import os
 import re
 import time
 import hashlib
+import unicodedata
+
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
@@ -16,6 +18,7 @@ import streamlit as st
 # ============================================================
 
 BASE = "https://docs.google.com/forms/d/e/{}/"
+
 DIRECTORIO = os.path.dirname(os.path.abspath(__file__))
 HISTORIAL = os.path.join(DIRECTORIO, "historial_envios.csv")
 
@@ -96,7 +99,65 @@ PAISES = {
 
 
 # ============================================================
-# 2. CONFIGURACIÓN DE BANCOS
+# 2. NORMALIZACIÓN DE ENCABEZADOS
+# ============================================================
+
+def normalizar_texto(texto):
+
+    texto = str(texto or "").strip()
+
+    texto = unicodedata.normalize("NFD", texto)
+
+    texto = "".join(
+        caracter
+        for caracter in texto
+        if unicodedata.category(caracter) != "Mn"
+    )
+
+    texto = texto.casefold()
+
+    texto = re.sub(r"\s+", " ", texto)
+
+    return texto.strip()
+
+
+ALIAS_COLUMNAS = {
+    "nombre completo": "Nombre completo",
+    "correo electronico": "Correo electrónico",
+    "correo": "Correo electrónico",
+    "email": "Correo electrónico",
+    "dni": "DNI",
+    "dpi": "DNI",
+    "dui": "DNI",
+    "telefono": "Teléfono",
+    "no de guia": "No. de Guía",
+    "no. de guia": "No. de Guía",
+    "numero de guia": "No. de Guía",
+    "guia": "No. de Guía",
+    "motivo del reclamo": "Motivo del reclamo",
+    "descripcion del paquete": "Descripción del paquete",
+    "monto declarado": "Monto declarado",
+    "nombre de cuenta bancaria": "Nombre de cuenta bancaria",
+    "numero de cuenta bancaria": "Número de cuenta bancaria",
+    "tipo de cuenta": "Tipo de cuenta",
+    "banco": "Banco",
+    "fecha envio (ano)": "Fecha envío (Año)",
+    "fecha envio (mes)": "Fecha envío (Mes)",
+    "fecha envio (dia)": "Fecha envío (Día)",
+    "fecha de envio": "Fecha de envio",
+    "fecha envio": "Fecha envío"
+}
+
+
+def identificar_columna(nombre):
+
+    clave = normalizar_texto(nombre)
+
+    return ALIAS_COLUMNAS.get(clave)
+
+
+# ============================================================
+# 3. CONFIGURACIÓN DE BANCOS
 # ============================================================
 
 BANCOS_GT = [
@@ -121,11 +182,9 @@ BANCOS_SV = {
     "bac": "Banco Credomatic, S.A.",
     "credomatic": "Banco Credomatic, S.A.",
     "cuscatlan": "Banco Cuscatlán, S.A.",
-    "cuscatlán": "Banco Cuscatlán, S.A.",
     "davivienda": "Banco Davivienda, S.A.",
     "promerica": "Banco Promerica, S.A.",
-    "agricola": "Banco Agrícola, S.A.",
-    "agrícola": "Banco Agrícola, S.A."
+    "agricola": "Banco Agrícola, S.A."
 }
 
 
@@ -141,7 +200,7 @@ def banco(pais, valor):
 
     if pais == "El Salvador":
 
-        valor_lower = valor.lower()
+        valor_lower = normalizar_texto(valor)
 
         for clave, nombre in BANCOS_SV.items():
 
@@ -160,7 +219,10 @@ def banco(pais, valor):
             return "\u200c" + nombre
 
     nombre = next(
-        (n for n in BANCOS_GT if valor.lower() in n.lower()),
+        (
+            n for n in BANCOS_GT
+            if valor.lower() in n.lower()
+        ),
         valor
     )
 
@@ -171,7 +233,7 @@ def banco(pais, valor):
 
 
 # ============================================================
-# 3. LIMPIEZA DE NÚMEROS
+# 4. LIMPIEZA DE NÚMEROS
 # ============================================================
 
 def numero(valor, columna, errores):
@@ -220,7 +282,7 @@ def limpiar_monto(valor):
 
 
 # ============================================================
-# 4. VALIDACIÓN DE FECHAS
+# 5. VALIDACIÓN DE FECHAS
 # ============================================================
 
 def obtener_fecha(fila):
@@ -240,8 +302,44 @@ def obtener_fecha(fila):
         return None, "Fecha de envío vacía o inválida"
 
 
+def obtener_fecha_salvador(fila):
+
+    fecha, error = obtener_fecha(fila)
+
+    if fecha:
+        return fecha.strftime("%Y-%m-%d"), ""
+
+    # Compatibilidad con plantillas anteriores
+    texto = (
+        fila.get("Fecha de envio", "").strip()
+        or fila.get("Fecha envío", "").strip()
+    )
+
+    if texto:
+
+        formatos = [
+            "%Y-%m-%d",
+            "%d/%m/%Y",
+            "%d-%m-%Y",
+            "%m/%d/%Y"
+        ]
+
+        for formato in formatos:
+
+            try:
+
+                fecha = datetime.strptime(texto, formato)
+
+                return fecha.strftime("%Y-%m-%d"), ""
+
+            except ValueError:
+                continue
+
+    return "", "Fecha de envío vacía o inválida"
+
+
 # ============================================================
-# 5. PREPARAR DATOS PARA GOOGLE FORMS
+# 6. PREPARAR DATOS PARA GOOGLE FORMS
 # ============================================================
 
 def preparar(pais, fila):
@@ -259,7 +357,9 @@ def preparar(pais, fila):
             errores.append(f"Falta {campo}")
 
     valores = {
-        columna: str(fila.get(columna, "") or "").strip()
+        columna: str(
+            fila.get(columna, "") or ""
+        ).strip()
         for columna in COLUMNAS
     }
 
@@ -287,28 +387,18 @@ def preparar(pais, fila):
         for identificador, columna in zip(ids, COLUMNAS)
     }
 
-    fecha, error_fecha = obtener_fecha(fila)
-
     if pais == "El Salvador":
 
-        if fecha:
-
-            fecha_texto = fecha.strftime("%Y-%m-%d")
-
-        else:
-
-            fecha_texto = (
-                fila.get("Fecha de envio", "").strip()
-                or fila.get("Fecha envío", "").strip()
-            )
+        fecha_texto, error_fecha = obtener_fecha_salvador(fila)
 
         if not fecha_texto:
-
-            errores.append("Falta la fecha de envío")
+            errores.append(error_fecha)
 
         datos["entry.1300530428"] = fecha_texto
 
     else:
+
+        fecha, error_fecha = obtener_fecha(fila)
 
         if fecha:
 
@@ -329,12 +419,22 @@ def preparar(pais, fila):
 
 
 # ============================================================
-# 6. LECTURA DEL ARCHIVO CSV
+# 7. LECTURA FLEXIBLE DEL CSV
 # ============================================================
 
 def leer_csv(contenido):
 
-    texto = contenido.decode("utf-8-sig")
+    try:
+
+        texto = contenido.decode("utf-8-sig")
+
+    except UnicodeDecodeError:
+
+        try:
+            texto = contenido.decode("cp1252")
+
+        except UnicodeDecodeError:
+            raise ValueError("No se pudo leer la codificación del archivo.")
 
     if not texto.strip():
         return [], []
@@ -343,7 +443,7 @@ def leer_csv(contenido):
 
         dialecto = csv.Sniffer().sniff(
             texto[:4096],
-            delimiters=",;"
+            delimiters=",;\t"
         )
 
         separador = dialecto.delimiter
@@ -352,7 +452,10 @@ def leer_csv(contenido):
 
         primera = texto.splitlines()[0]
 
-        separador = ";" if ";" in primera else ","
+        separador = max(
+            [",", ";", "\t"],
+            key=lambda x: primera.count(x)
+        )
 
     lector = csv.DictReader(
         io.StringIO(texto, newline=""),
@@ -362,10 +465,17 @@ def leer_csv(contenido):
     if not lector.fieldnames:
         return [], []
 
-    columnas = [
-        str(nombre or "").strip()
-        for nombre in lector.fieldnames
-    ]
+    columnas = []
+    mapa = {}
+
+    for encabezado in lector.fieldnames:
+
+        canonica = identificar_columna(encabezado)
+
+        if canonica:
+
+            columnas.append(canonica)
+            mapa[normalizar_texto(encabezado)] = canonica
 
     filas = []
 
@@ -378,26 +488,24 @@ def leer_csv(contenido):
             if clave is None:
                 continue
 
-            clave = clave.strip()
+            canonica = mapa.get(
+                normalizar_texto(clave)
+            )
 
-            if clave.upper() in ("DPI", "DUI"):
-                clave = "DNI"
+            # Ignorar columnas adicionales
+            if not canonica:
+                continue
 
-            fila[clave] = str(valor or "").strip()
+            fila[canonica] = str(valor or "").strip()
 
         if any(fila.values()):
             filas.append(fila)
-
-    columnas = [
-        "DNI" if nombre.upper() in ("DPI", "DUI") else nombre
-        for nombre in columnas
-    ]
 
     return columnas, filas
 
 
 # ============================================================
-# 7. HISTORIAL DE ENVÍOS
+# 8. HISTORIAL DE ENVÍOS
 # ============================================================
 
 def ya_enviadas(pais):
@@ -464,7 +572,7 @@ def guardar_historial(pais, guia, estado):
 
 
 # ============================================================
-# 8. ENVÍO A GOOGLE FORMS
+# 9. ENVÍO A GOOGLE FORMS
 # ============================================================
 
 def enviar(sesion, pais, datos):
@@ -554,7 +662,7 @@ def enviar(sesion, pais, datos):
 
 
 # ============================================================
-# 9. CREAR PLANTILLA CSV
+# 10. CREAR PLANTILLA CSV
 # ============================================================
 
 def crear_plantilla():
@@ -569,7 +677,7 @@ def crear_plantilla():
 
 
 # ============================================================
-# 10. INTERFAZ PRINCIPAL
+# 11. CONFIGURACIÓN DE STREAMLIT
 # ============================================================
 
 st.set_page_config(
@@ -589,7 +697,7 @@ st.divider()
 
 
 # ============================================================
-# 11. DESCARGAR PLANTILLA
+# 12. DESCARGAR PLANTILLA
 # ============================================================
 
 st.subheader("1. Plantilla de reclamos")
@@ -602,15 +710,16 @@ st.download_button(
 )
 
 st.info(
-    "Abre la plantilla en Excel. Ingresa un reclamo por fila. "
-    "No cambies los nombres de las columnas."
+    "Puedes utilizar tus plantillas actuales. "
+    "El sistema reconoce los encabezados aunque cambien de orden "
+    "y permite columnas adicionales."
 )
 
 st.divider()
 
 
 # ============================================================
-# 12. MODALIDAD
+# 13. MODALIDAD
 # ============================================================
 
 st.subheader("2. Modalidad de trabajo")
@@ -645,7 +754,7 @@ st.divider()
 
 
 # ============================================================
-# 13. SELECCIÓN DEL PAÍS
+# 14. SELECCIÓN DEL PAÍS
 # ============================================================
 
 st.subheader("3. Seleccionar país")
@@ -665,13 +774,13 @@ if not pais:
 
 
 # ============================================================
-# 14. CARGAR CSV
+# 15. CARGAR ARCHIVO
 # ============================================================
 
 st.subheader("4. Cargar archivo CSV")
 
 archivo = st.file_uploader(
-    "Selecciona tu archivo CSV UTF-8",
+    "Selecciona tu archivo CSV",
     type=["csv"]
 )
 
@@ -687,11 +796,11 @@ try:
 
     columnas, filas = leer_csv(contenido)
 
-except UnicodeDecodeError:
+except (UnicodeDecodeError, ValueError):
 
     st.error(
-        "El archivo no está guardado en UTF-8. "
-        "En Excel selecciona Guardar como → CSV UTF-8."
+        "No se pudo leer el archivo. "
+        "Guárdalo como CSV UTF-8 desde Excel."
     )
 
     st.stop()
@@ -699,7 +808,7 @@ except UnicodeDecodeError:
 
 if not columnas:
 
-    st.error("El archivo no contiene encabezados.")
+    st.error("No se reconocieron encabezados válidos.")
 
     st.stop()
 
@@ -707,21 +816,43 @@ if not columnas:
 if not filas:
 
     st.error(
-        "El archivo contiene los encabezados, pero no tiene registros. "
-        "Agrega los datos desde la fila 2 de Excel."
+        "El archivo contiene encabezados, pero no tiene registros."
     )
 
     st.stop()
 
 
 # ============================================================
-# 15. VALIDAR COLUMNAS
+# 16. VALIDAR COLUMNAS
 # ============================================================
 
 columnas_requeridas = COLUMNAS.copy()
 
 if pais != "El Salvador":
+
     columnas_requeridas += FECHA
+
+else:
+
+    # El Salvador admite las tres columnas de fecha
+    # o una fecha individual de plantillas anteriores.
+    tiene_fecha_componentes = all(
+        columna in columnas
+        for columna in FECHA
+    )
+
+    tiene_fecha_individual = (
+        "Fecha de envio" in columnas
+        or "Fecha envío" in columnas
+    )
+
+    if not tiene_fecha_componentes and not tiene_fecha_individual:
+
+        faltan_fecha = True
+
+    else:
+
+        faltan_fecha = False
 
 faltan = [
     columna
@@ -729,10 +860,15 @@ faltan = [
     if columna not in columnas
 ]
 
+if pais == "El Salvador" and faltan_fecha:
+
+    faltan.append("Fecha de envío")
+
+
 if faltan:
 
     st.error(
-        "Faltan las siguientes columnas: "
+        "Faltan las siguientes columnas necesarias: "
         + ", ".join(faltan)
     )
 
@@ -745,7 +881,30 @@ if faltan:
 
 
 # ============================================================
-# 16. VALIDAR REGISTROS
+# 17. INFORMACIÓN DE COLUMNAS
+# ============================================================
+
+st.success(
+    f"Se reconocieron {len(columnas)} columnas compatibles."
+)
+
+extras = [
+    columna
+    for columna in columnas
+    if columna not in COLUMNAS + FECHA
+    and columna not in ("Fecha de envio", "Fecha envío")
+]
+
+if extras:
+
+    st.info(
+        "Las columnas adicionales se ignorarán al enviar: "
+        + ", ".join(extras)
+    )
+
+
+# ============================================================
+# 18. VALIDAR REGISTROS
 # ============================================================
 
 previas = ya_enviadas(pais)
@@ -801,7 +960,7 @@ problemas = len(plan) - len(listos)
 
 
 # ============================================================
-# 17. VISTA PREVIA
+# 19. VISTA PREVIA
 # ============================================================
 
 st.divider()
@@ -810,20 +969,11 @@ st.subheader("5. Resumen de registros")
 
 col1, col2, col3 = st.columns(3)
 
-col1.metric(
-    "Total de registros",
-    len(plan)
-)
+col1.metric("Total de registros", len(plan))
 
-col2.metric(
-    "Listos para procesar",
-    len(listos)
-)
+col2.metric("Listos para procesar", len(listos))
 
-col3.metric(
-    "Con problemas",
-    problemas
-)
+col3.metric("Con problemas", problemas)
 
 st.dataframe(
     [registro[0] for registro in plan],
@@ -843,7 +993,7 @@ if not listos:
 
 
 # ============================================================
-# 18. CONFIRMACIÓN
+# 20. CONFIRMACIÓN
 # ============================================================
 
 st.divider()
@@ -888,13 +1038,15 @@ if st.button(
 
         for indice, (info, datos) in enumerate(listos, start=1):
 
-            info["Estado"] = "Simulado"
+            resultado = info.copy()
 
-            info["Detalle"] = (
+            resultado["Estado"] = "Simulado"
+
+            resultado["Detalle"] = (
                 "Datos validados. No se envió información a Google Forms."
             )
 
-            resultados.append(info.copy())
+            resultados.append(resultado)
 
             barra.progress(
                 indice / len(listos),
@@ -903,20 +1055,22 @@ if st.button(
 
             time.sleep(0.1)
 
-        # Incorporar también los registros con problemas.
-        resultados_completos = []
-
-        simulados = {
+        resultados_por_guia = {
             registro["Guía"]: registro
             for registro in resultados
         }
+
+        resultados_completos = []
 
         for info, datos in plan:
 
             if info["Estado"] == "Listo":
 
                 resultados_completos.append(
-                    simulados.get(info["Guía"], info.copy())
+                    resultados_por_guia.get(
+                        info["Guía"],
+                        info.copy()
+                    )
                 )
 
             else:
@@ -961,10 +1115,12 @@ if st.button(
                 datos.copy()
             )
 
-            info["Estado"] = estado
-            info["Detalle"] = detalle
+            resultado = info.copy()
 
-            resultados_por_guia[info["Guía"]] = info.copy()
+            resultado["Estado"] = estado
+            resultado["Detalle"] = detalle
+
+            resultados_por_guia[info["Guía"]] = resultado
 
             if estado in ("Enviado", "Por verificar"):
 
@@ -1008,7 +1164,7 @@ if st.button(
 
 
 # ============================================================
-# 19. RESULTADOS Y DESCARGA
+# 21. RESULTADOS Y DESCARGA
 # ============================================================
 
 huella_actual = (
