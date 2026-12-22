@@ -351,20 +351,6 @@ def convertir_entero_fecha(valor, componente=None):
     if not valor:
         raise ValueError("Fecha vacía")
 
-    # --------------------------------------------------------
-    # NUEVA CORRECCIÓN:
-    # Aceptar fechas completas en la columna del día.
-    #
-    # Ejemplos:
-    # 1/01/1900  -> 1
-    # 4/01/1900  -> 4
-    # 7/01/1900  -> 7
-    #
-    # También acepta:
-    # 2026-12-04
-    # 04-12-2026
-    # --------------------------------------------------------
-
     if "/" in valor or "-" in valor:
 
         formatos = [
@@ -395,10 +381,6 @@ def convertir_entero_fecha(valor, componente=None):
 
             except ValueError:
                 continue
-
-    # --------------------------------------------------------
-    # VALORES NUMÉRICOS NORMALES
-    # --------------------------------------------------------
 
     try:
 
@@ -744,9 +726,12 @@ def ya_enviadas(pais):
 
                 fecha, pais_registrado, guia, estado = fila[:4]
 
+                # SOLO BLOQUEAR GUÍAS CONFIRMADAS COMO ENVIADAS.
+                # "POR VERIFICAR" Y "ERROR" SE PUEDEN REINTENTAR.
+
                 if (
-                    pais_registrado == pais
-                    and estado in ("Enviado", "Por verificar")
+                    pais_registrado.strip() == pais
+                    and estado.strip() == "Enviado"
                 ):
 
                     resultado.add(guia.strip())
@@ -1279,7 +1264,7 @@ for numero_fila, fila in enumerate(
     elif guia in previas:
 
         errores.append(
-            "Guía ya enviada o pendiente de verificación"
+            "Guía ya enviada anteriormente"
         )
 
     elif guia in vistas:
@@ -1631,8 +1616,8 @@ if st.session_state.get("huella") == huella_actual:
     )
 
     st.caption(
-        "Los registros Por verificar deben comprobarse "
-        "en Google Forms antes de intentar enviarlos nuevamente."
+        "Las guías Por verificar pueden volver a intentarse. "
+        "Comprueba posibles duplicados cuando tengas acceso al formulario."
     )
 
     if st.button(
