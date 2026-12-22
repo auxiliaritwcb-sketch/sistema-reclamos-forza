@@ -4,6 +4,7 @@ import io
 import os
 import re
 import time
+import hashlib
 import unicodedata
 
 from datetime import datetime
@@ -139,7 +140,6 @@ def normalizar_texto(texto):
 
 ALIAS_COLUMNAS = {
 
-    # Datos personales
     "nombre completo": "Nombre completo",
     "nombre": "Nombre completo",
     "cliente": "Cliente",
@@ -157,7 +157,6 @@ ALIAS_COLUMNAS = {
     "numero de telefono": "Teléfono",
     "tel": "Teléfono",
 
-    # Guía
     "no de guia": "No. de Guía",
     "no. de guia": "No. de Guía",
     "no guia": "No. de Guía",
@@ -165,7 +164,6 @@ ALIAS_COLUMNAS = {
     "n de guia": "No. de Guía",
     "guia": "No. de Guía",
 
-    # Reclamo
     "motivo del reclamo": "Motivo del reclamo",
     "motivo": "Motivo del reclamo",
 
@@ -175,7 +173,6 @@ ALIAS_COLUMNAS = {
     "monto declarado": "Monto declarado",
     "monto": "Monto declarado",
 
-    # Cuenta bancaria
     "nombre de cuenta bancaria": "Nombre de cuenta bancaria",
     "titular de cuenta": "Nombre de cuenta bancaria",
 
@@ -185,7 +182,6 @@ ALIAS_COLUMNAS = {
     "tipo de cuenta": "Tipo de cuenta",
     "banco": "Banco",
 
-    # Fechas
     "fecha envio (ano)": "Fecha envío (Año)",
     "fecha de envio (ano)": "Fecha envío (Año)",
     "ano": "Fecha envío (Año)",
@@ -201,7 +197,6 @@ ALIAS_COLUMNAS = {
     "fecha de envio": "Fecha de envio",
     "fecha envio": "Fecha envío",
 
-    # Reportes
     "fila excel": "Fila Excel",
     "cuenta": "Cuenta",
     "estado": "Estado",
@@ -346,22 +341,84 @@ def limpiar_monto(valor):
 
 
 # ============================================================
-# 5. VALIDACIÓN DE FECHAS
+# 5. VALIDACIÓN Y CONVERSIÓN DE FECHAS
 # ============================================================
 
-def convertir_entero_fecha(valor):
+def convertir_entero_fecha(valor, componente=None):
 
     valor = str(valor or "").strip()
 
     if not valor:
         raise ValueError("Fecha vacía")
 
-    numero_fecha = Decimal(valor.replace(",", "."))
+    # --------------------------------------------------------
+    # NUEVA CORRECCIÓN:
+    # Aceptar fechas completas en la columna del día.
+    #
+    # Ejemplos:
+    # 1/01/1900  -> 1
+    # 4/01/1900  -> 4
+    # 7/01/1900  -> 7
+    #
+    # También acepta:
+    # 2026-12-04
+    # 04-12-2026
+    # --------------------------------------------------------
 
-    if numero_fecha != numero_fecha.to_integral_value():
-        raise ValueError("La fecha contiene valores decimales")
+    if "/" in valor or "-" in valor:
 
-    return int(numero_fecha)
+        formatos = [
+            "%d/%m/%Y",
+            "%d-%m-%Y",
+            "%Y-%m-%d",
+            "%Y/%m/%d",
+            "%m/%d/%Y"
+        ]
+
+        for formato in formatos:
+
+            try:
+
+                fecha_detectada = datetime.strptime(
+                    valor,
+                    formato
+                )
+
+                if componente == "dia":
+                    return fecha_detectada.day
+
+                elif componente == "mes":
+                    return fecha_detectada.month
+
+                elif componente == "anio":
+                    return fecha_detectada.year
+
+            except ValueError:
+                continue
+
+    # --------------------------------------------------------
+    # VALORES NUMÉRICOS NORMALES
+    # --------------------------------------------------------
+
+    try:
+
+        numero_fecha = Decimal(
+            valor.replace(",", ".")
+        )
+
+        if numero_fecha != numero_fecha.to_integral_value():
+
+            raise ValueError(
+                "La fecha contiene valores decimales"
+            )
+
+        return int(numero_fecha)
+
+    except InvalidOperation:
+
+        raise ValueError(
+            f"Fecha inválida: {valor}"
+        )
 
 
 def obtener_fecha(fila):
@@ -369,22 +426,34 @@ def obtener_fecha(fila):
     try:
 
         anio = convertir_entero_fecha(
-            fila.get("Fecha envío (Año)", "")
+            fila.get("Fecha envío (Año)", ""),
+            "anio"
         )
 
         mes = convertir_entero_fecha(
-            fila.get("Fecha envío (Mes)", "")
+            fila.get("Fecha envío (Mes)", ""),
+            "mes"
         )
 
         dia = convertir_entero_fecha(
-            fila.get("Fecha envío (Día)", "")
+            fila.get("Fecha envío (Día)", ""),
+            "dia"
         )
 
-        fecha = datetime(anio, mes, dia)
+        fecha = datetime(
+            anio,
+            mes,
+            dia
+        )
 
         return fecha, ""
 
-    except (ValueError, TypeError, OverflowError, InvalidOperation):
+    except (
+        ValueError,
+        TypeError,
+        OverflowError,
+        InvalidOperation
+    ):
 
         return None, (
             "Fecha de envío vacía o inválida. "
@@ -417,7 +486,10 @@ def obtener_fecha_salvador(fila):
 
             try:
 
-                fecha = datetime.strptime(texto, formato)
+                fecha = datetime.strptime(
+                    texto,
+                    formato
+                )
 
                 return fecha.strftime("%Y-%m-%d"), ""
 
@@ -442,7 +514,6 @@ def preparar(pais, fila):
         for columna in COLUMNAS
     }
 
-    # Campos indispensables
     obligatorios = [
         "Nombre completo",
         "No. de Guía",
@@ -457,7 +528,6 @@ def preparar(pais, fila):
                 f"Falta {campo}"
             )
 
-    # Validar correo únicamente cuando se proporciona
     correo = valores["Correo electrónico"]
 
     if correo:
@@ -470,7 +540,6 @@ def preparar(pais, fila):
                 "Correo electrónico: formato inválido"
             )
 
-    # Limpiar números
     for campo in NUMERICAS:
 
         valores[campo] = numero(
@@ -479,18 +548,15 @@ def preparar(pais, fila):
             errores
         )
 
-    # Limpiar monto
     valores["Monto declarado"] = limpiar_monto(
         valores["Monto declarado"]
     )
 
-    # Normalizar banco
     valores["Banco"] = banco(
         pais,
         valores["Banco"]
     )
 
-    # Construir datos para Google Forms
     ids = PAISES[pais]["ids"]
 
     datos = {
@@ -498,10 +564,11 @@ def preparar(pais, fila):
         for identificador, columna in zip(ids, COLUMNAS)
     }
 
-    # Fecha según país
     if pais == "El Salvador":
 
-        fecha_texto, error_fecha = obtener_fecha_salvador(fila)
+        fecha_texto, error_fecha = obtener_fecha_salvador(
+            fila
+        )
 
         if not fecha_texto:
             errores.append(error_fecha)
@@ -555,7 +622,6 @@ def leer_csv(contenido):
     if not texto.strip():
         return [], []
 
-    # Detectar separador
     try:
 
         dialecto = csv.Sniffer().sniff(
@@ -617,9 +683,15 @@ def leer_csv(contenido):
             if not canonica:
                 continue
 
-            fila[canonica] = str(valor or "").strip()
+            fila[canonica] = str(
+                valor or ""
+            ).strip()
 
-        if any(str(valor).strip() for valor in fila.values()):
+        if any(
+            str(valor).strip()
+            for valor in fila.values()
+        ):
+
             filas.append(fila)
 
     return columnas, filas
@@ -722,7 +794,9 @@ def guardar_historial(pais, guia, estado):
 
 def enviar(sesion, pais, datos):
 
-    url = BASE.format(PAISES[pais]["form"])
+    url = BASE.format(
+        PAISES[pais]["form"]
+    )
 
     try:
 
@@ -793,7 +867,10 @@ def enviar(sesion, pais, datos):
         "response has been recorded"
     ]
 
-    if any(frase in contenido for frase in confirmaciones):
+    if any(
+        frase in contenido
+        for frase in confirmaciones
+    ):
 
         return (
             "Enviado",
@@ -816,7 +893,9 @@ def crear_plantilla():
 
     escritor = csv.writer(salida)
 
-    escritor.writerow(COLUMNAS + FECHA)
+    escritor.writerow(
+        COLUMNAS + FECHA
+    )
 
     return salida.getvalue().encode("utf-8-sig")
 
@@ -877,7 +956,10 @@ pais = st.radio(
 
 if not pais:
 
-    st.info("Selecciona un país para continuar.")
+    st.info(
+        "Selecciona un país para continuar."
+    )
+
     st.stop()
 
 
@@ -894,7 +976,10 @@ archivo = st.file_uploader(
 
 if not archivo:
 
-    st.info("Carga un archivo CSV para continuar.")
+    st.info(
+        "Carga un archivo CSV para continuar."
+    )
+
     st.stop()
 
 contenido = archivo.getvalue()
@@ -905,13 +990,18 @@ try:
 
 except (UnicodeDecodeError, ValueError) as error:
 
-    st.error(f"No se pudo leer el archivo: {error}")
+    st.error(
+        f"No se pudo leer el archivo: {error}"
+    )
+
     st.stop()
 
 
 if not columnas:
 
-    st.error("No se reconocieron encabezados válidos.")
+    st.error(
+        "No se reconocieron encabezados válidos."
+    )
 
     st.stop()
 
@@ -929,7 +1019,9 @@ if not filas:
 # 16. MOSTRAR COLUMNAS RECONOCIDAS
 # ============================================================
 
-with st.expander("Ver columnas reconocidas por el sistema"):
+with st.expander(
+    "Ver columnas reconocidas por el sistema"
+):
 
     st.write(columnas)
 
@@ -972,7 +1064,9 @@ if es_reporte(columnas):
             "Detalle": fila.get("Detalle", "")
         })
 
-    st.subheader("4. Resultados del reporte")
+    st.subheader(
+        "4. Resultados del reporte"
+    )
 
     estados = [
         "Enviado",
@@ -992,9 +1086,15 @@ if es_reporte(columnas):
             for fila in resultados
         )
 
-        columna.metric(estado, cantidad)
+        columna.metric(
+            estado,
+            cantidad
+        )
 
-    st.metric("Total de registros", len(resultados))
+    st.metric(
+        "Total de registros",
+        len(resultados)
+    )
 
     st.dataframe(
         resultados,
@@ -1006,7 +1106,9 @@ if es_reporte(columnas):
 
     escritor = csv.writer(salida)
 
-    escritor.writerow(COLUMNAS_REPORTE)
+    escritor.writerow(
+        COLUMNAS_REPORTE
+    )
 
     for fila in resultados:
 
@@ -1052,7 +1154,10 @@ else:
         or "Fecha envío" in columnas
     )
 
-    if not tiene_fecha_componentes and not tiene_fecha_individual:
+    if (
+        not tiene_fecha_componentes
+        and not tiene_fecha_individual
+    ):
 
         st.error(
             "Falta la fecha de envío. Se necesitan las columnas "
@@ -1092,7 +1197,9 @@ st.success(
 # 19. MOSTRAR VISTA PREVIA DE LOS DATOS
 # ============================================================
 
-with st.expander("Vista previa de los datos importados"):
+with st.expander(
+    "Vista previa de los datos importados"
+):
 
     st.dataframe(
         filas,
@@ -1107,7 +1214,9 @@ with st.expander("Vista previa de los datos importados"):
 
 st.divider()
 
-st.subheader("4. Modalidad de trabajo")
+st.subheader(
+    "4. Modalidad de trabajo"
+)
 
 modo = st.radio(
     "Selecciona una modalidad:",
@@ -1119,7 +1228,9 @@ modo = st.radio(
     index=0
 )
 
-es_simulacion = modo.startswith("Simulación")
+es_simulacion = modo.startswith(
+    "Simulación"
+)
 
 if es_simulacion:
 
@@ -1146,9 +1257,15 @@ vistas = set()
 
 plan = []
 
-for numero_fila, fila in enumerate(filas, start=2):
+for numero_fila, fila in enumerate(
+    filas,
+    start=2
+):
 
-    datos, errores = preparar(pais, fila)
+    datos, errores = preparar(
+        pais,
+        fila
+    )
 
     guia = str(
         fila.get("No. de Guía", "") or ""
@@ -1183,7 +1300,9 @@ for numero_fila, fila in enumerate(filas, start=2):
         "Detalle": "; ".join(errores)
     }
 
-    plan.append((info, datos))
+    plan.append(
+        (info, datos)
+    )
 
 
 listos = [
@@ -1201,13 +1320,26 @@ problemas = len(plan) - len(listos)
 
 st.divider()
 
-st.subheader("5. Resumen de registros")
+st.subheader(
+    "5. Resumen de registros"
+)
 
 col1, col2, col3 = st.columns(3)
 
-col1.metric("Total de registros", len(plan))
-col2.metric("Listos para procesar", len(listos))
-col3.metric("Con problemas", problemas)
+col1.metric(
+    "Total de registros",
+    len(plan)
+)
+
+col2.metric(
+    "Listos para procesar",
+    len(listos)
+)
+
+col3.metric(
+    "Con problemas",
+    problemas
+)
 
 st.dataframe(
     [registro[0] for registro in plan],
@@ -1240,7 +1372,9 @@ if problemas:
                 f"Guía: {registro['Guía'] or 'Sin guía'}"
             )
 
-            st.write(registro["Detalle"])
+            st.write(
+                registro["Detalle"]
+            )
 
 
 if not listos:
@@ -1259,7 +1393,9 @@ if not listos:
 
 st.divider()
 
-st.subheader("6. Procesar reclamos")
+st.subheader(
+    "6. Procesar reclamos"
+)
 
 if es_simulacion:
 
@@ -1301,7 +1437,10 @@ if st.button(
             text="Preparando simulación..."
         )
 
-        for indice, (info, datos) in enumerate(listos, start=1):
+        for indice, (info, datos) in enumerate(
+            listos,
+            start=1
+        ):
 
             resultado = info.copy()
 
@@ -1340,7 +1479,10 @@ if st.button(
             )
         })
 
-        for indice, (info, datos) in enumerate(listos, start=1):
+        for indice, (info, datos) in enumerate(
+            listos,
+            start=1
+        ):
 
             estado, detalle = enviar(
                 sesion,
@@ -1389,10 +1531,14 @@ if st.button(
 
         else:
 
-            resultados_completos.append(info.copy())
+            resultados_completos.append(
+                info.copy()
+            )
 
     st.session_state.huella = (
-        pais + modo + __import__("hashlib").md5(contenido).hexdigest()
+        pais
+        + modo
+        + hashlib.md5(contenido).hexdigest()
     )
 
     st.session_state.resultado = resultados_completos
@@ -1405,14 +1551,18 @@ if st.button(
 # ============================================================
 
 huella_actual = (
-    pais + modo + __import__("hashlib").md5(contenido).hexdigest()
+    pais
+    + modo
+    + hashlib.md5(contenido).hexdigest()
 )
 
 if st.session_state.get("huella") == huella_actual:
 
     st.divider()
 
-    st.subheader("7. Resultado del proceso")
+    st.subheader(
+        "7. Resultado del proceso"
+    )
 
     resultados = st.session_state.resultado
 
@@ -1434,7 +1584,10 @@ if st.session_state.get("huella") == huella_actual:
 
     columnas_resultado = st.columns(5)
 
-    for columna, estado in zip(columnas_resultado, estados):
+    for columna, estado in zip(
+        columnas_resultado,
+        estados
+    ):
 
         columna.metric(
             estado,
@@ -1451,7 +1604,9 @@ if st.session_state.get("huella") == huella_actual:
 
     escritor = csv.writer(salida)
 
-    escritor.writerow(COLUMNAS_REPORTE)
+    escritor.writerow(
+        COLUMNAS_REPORTE
+    )
 
     for registro in resultados:
 
@@ -1480,9 +1635,18 @@ if st.session_state.get("huella") == huella_actual:
         "en Google Forms antes de intentar enviarlos nuevamente."
     )
 
-    if st.button("↩️ Volver a la vista previa"):
+    if st.button(
+        "↩️ Volver a la vista previa"
+    ):
 
-        st.session_state.pop("huella", None)
-        st.session_state.pop("resultado", None)
+        st.session_state.pop(
+            "huella",
+            None
+        )
+
+        st.session_state.pop(
+            "resultado",
+            None
+        )
 
         st.rerun()
